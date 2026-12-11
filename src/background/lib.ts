@@ -1,4 +1,6 @@
 import type { WebRequest } from 'webextension-polyfill';
+import type { MethodIndex } from '../common/types';
+import { DISABLED_ID } from '../methods/methods';
 
 export function modify_csp(
   header: WebRequest.HttpHeadersItemType,
@@ -104,4 +106,27 @@ export function version_lt(target: string, ref: string): boolean {
     return t < r;
   }
   return false;
+}
+
+export interface ToggleResult {
+  /** new configuration value, `undefined` means "remove the entry" */
+  value: MethodIndex | undefined;
+  /** what to remember for the next toggle, `undefined` means "forget" */
+  remembered: MethodIndex | undefined;
+}
+
+/** Toggle a tab/site configuration between "Disabled" and what it was before.
+ * Turning off remembers the current entry (if any) so that turning it back on
+ * restores it (e.g. Invert) instead of falling back to the default. */
+export function toggle_disabled(
+  current: MethodIndex | undefined,
+  remembered: MethodIndex | undefined,
+): ToggleResult {
+  if (current === DISABLED_ID) {
+    return {
+      value: remembered === DISABLED_ID ? undefined : remembered,
+      remembered: undefined,
+    };
+  }
+  return { value: DISABLED_ID, remembered: current };
 }

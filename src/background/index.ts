@@ -12,6 +12,7 @@ import type {
 import type {
   ConfiguredPages,
   ConfiguredTabs,
+  MethodIndex,
   StylesheetRenderer,
 } from '../common/types';
 import { MessageAction, is_message } from '../common/types';
@@ -24,7 +25,12 @@ import {
 import type { PrefsWithValues } from '../common/shared';
 import { methods } from '../methods/methods-with-stylesheets';
 import { relative_luminance, strip_alpha } from '../common/color_utils';
-import { modify_cors, modify_csp, version_lt } from './lib';
+import {
+  modify_cors,
+  modify_csp,
+  toggle_disabled,
+  version_lt,
+} from './lib';
 import { smart_generate_urls } from '../common/smart-generate-urls';
 import * as base_style from '../methods/stylesheets/base';
 
@@ -55,6 +61,12 @@ const platform_info: Promise<Runtime.PlatformInfo> =
 
 const configured_private: ConfiguredPages = {};
 const configured_tabs: ConfiguredTabs = {};
+// What tabs / private sites were configured to before the toggle hotkeys
+// disabled them, so toggling again restores it. Non-private sites use the
+// SITE_TOGGLE_MEMORY_KEY in storage.local instead, so it survives restarts.
+const tab_toggle_memory: ConfiguredTabs = {};
+const private_site_toggle_memory: ConfiguredPages = {};
+const SITE_TOGGLE_MEMORY_KEY = 'site_toggle_memory';
 function get_merged_configured(): Promise<ConfiguredPages> {
   return get_merged_configured_common(() =>
     Promise.resolve(configured_private),
@@ -71,11 +83,15 @@ browser.tabs.onRemoved.addListener(async (tabId) => {
       for (const url of Object.keys(configured_private)) {
         delete configured_private[url];
       }
+      for (const url of Object.keys(private_site_toggle_memory)) {
+        delete private_site_toggle_memory[url];
+      }
       send_prefs({});
     }
     if (Object.prototype.hasOwnProperty.call(configured_tabs, tabId)) {
       delete configured_tabs[tabId];
     }
+    delete tab_toggle_memory[tabId];
   } catch (e) {
     console.error(e);
   }
@@ -310,6 +326,25 @@ on_prefs_change((changes) => {
 apply_auto_switch_by_theme().catch((e) => console.error(e));
 
 if (Object.prototype.hasOwnProperty.call(browser, 'commands')) {
+  // Toggle `key` in `configured` between Disabled and its previous value,
+  // using `memory` to remember that previous value. Mutates both in place.
+  const apply_toggle = <K extends string | number>(
+    configured: { [key in K]?: MethodIndex },
+    memory: { [key in K]?: MethodIndex },
+    key: K,
+  ) => {
+    const { value, remembered } = toggle_disabled(configured[key], memory[key]);
+    if (value === undefined) {
+      delete configured[key];
+    } else {
+      configured[key] = value;
+    }
+    if (remembered === undefined) {
+      delete memory[key];
+    } else {
+      memory[key] = remembered;
+    }
+  };
   browser.commands.onCommand.addListener(async (name) => {
     try {
       let current_tab: Tabs.Tab;
@@ -322,16 +357,7 @@ if (Object.prototype.hasOwnProperty.call(browser, 'commands')) {
             currentWindow: true,
             active: true,
           });
-          if (
-            Object.prototype.hasOwnProperty.call(
-              configured_tabs,
-              current_tab.id!,
-            )
-          ) {
-            delete configured_tabs[current_tab.id!];
-          } else {
-            configured_tabs[current_tab.id!] = '0';
-          }
+          apply_toggle(configured_tabs, tab_toggle_memory, current_tab.id!);
           send_prefs({});
           break;
         case 'site_toggle_hotkey': {
@@ -351,21 +377,24 @@ if (Object.prototype.hasOwnProperty.call(browser, 'commands')) {
           }
           if (current_tab.incognito) {
             // don't persist configuration for private tabs
-            if (configured_private[site_key] === '0') {
-              delete configured_private[site_key];
-            } else {
-              configured_private[site_key] = '0';
-            }
+            apply_toggle(
+              configured_private,
+              private_site_toggle_memory,
+              site_key,
+            );
             send_prefs({});
           } else {
             const configured_pages = await get_prefs('configured_pages');
-            if (configured_pages[site_key] === '0') {
-              delete configured_pages[site_key];
-            } else {
-              configured_pages[site_key] = '0';
-            }
-            // set_pref triggers on_prefs_change, which re-injects the scripts
-            await set_pref('configured_pages', configured_pages);
+            const memory = ((
+              await browser.storage.local.get({ [SITE_TOGGLE_MEMORY_KEY]: {} })
+            )[SITE_TOGGLE_MEMORY_KEY] ?? {}) as ConfiguredPages;
+            apply_toggle(configured_pages, memory, site_key);
+            // a single write so on_prefs_change (which re-injects the
+            // scripts) fires only once
+            await browser.storage.local.set({
+              configured_pages,
+              [SITE_TOGGLE_MEMORY_KEY]: memory,
+            });
           }
           break;
         }

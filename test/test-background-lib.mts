@@ -2,7 +2,12 @@ import { strict as assert } from 'assert';
 import { describe, it } from 'mocha';
 import type { WebRequest } from 'webextension-polyfill';
 import { readFileSync } from 'fs';
-import { modify_csp, modify_cors, version_lt } from '../src/background/lib';
+import {
+  modify_csp,
+  modify_cors,
+  toggle_disabled,
+  version_lt,
+} from '../src/background/lib';
 
 const csp_test_data = [
   ['frame-src whatever', 'frame-src whatever'],
@@ -178,5 +183,33 @@ describe('test version_lt', () => {
       /^[0-9.]+$/.test(current_ver),
       'version_lt() only handles simple versions (i. e. dot-separated numbers). If you want to use alpha, beta, etc versions, you better use semver library.',
     );
+  });
+});
+
+describe('test toggle_disabled', () => {
+  it('disables an unconfigured entry and restores it to unconfigured', () => {
+    const off = toggle_disabled(undefined, undefined);
+    assert.deepEqual(off, { value: '0', remembered: undefined });
+    assert.deepEqual(toggle_disabled(off.value, off.remembered), {
+      value: undefined,
+      remembered: undefined,
+    });
+  });
+  it('remembers a configured method and restores it', () => {
+    const off = toggle_disabled('3', undefined);
+    assert.deepEqual(off, { value: '0', remembered: '3' });
+    assert.deepEqual(toggle_disabled(off.value, off.remembered), {
+      value: '3',
+      remembered: undefined,
+    });
+  });
+  it('replaces stale memory when disabling again', () => {
+    assert.deepEqual(toggle_disabled('2', '3'), { value: '0', remembered: '2' });
+  });
+  it('removes an explicitly disabled entry without memory', () => {
+    assert.deepEqual(toggle_disabled('0', undefined), {
+      value: undefined,
+      remembered: undefined,
+    });
   });
 });
